@@ -6,8 +6,8 @@
   "scripts": {
     "start": "electron .",
     "postinstall": "electron-builder install-app-deps",
-    "build:win": "electron-builder --win nsis",
-    "build:portable": "electron-builder --win portable"
+    "build:win": "electron-builder --win nsis --publish never",
+"build:portable": "electron-builder --win portable --publish never"
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0"
