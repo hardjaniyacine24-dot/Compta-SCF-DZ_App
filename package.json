@@ -1,0 +1,33 @@
+{
+  "name": "compta-scf-dz",
+  "version": "1.0.0",
+  "description": "Application de gestion comptable algérienne - SCF",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "electron-builder install-app-deps",
+    "build:win": "electron-builder --win nsis",
+    "build:portable": "electron-builder --win portable"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.7.0"
+  },
+  "devDependencies": {
+    "electron": "^31.7.7",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "dz.comptascf.app",
+    "productName": "Compta SCF DZ",
+    "directories": { "buildResources": "build" },
+    "files": [
+      "main.js", "preload.js", "src/**/*", "package.json"
+    ],
+    "win": { "target": ["nsis", "portable"] },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
+  }
+}
