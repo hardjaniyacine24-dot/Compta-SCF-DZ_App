@@ -1,3 +1,4 @@
+
 const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const { initDatabase } = require('./src/database/db');
@@ -101,6 +102,128 @@ function registerIpc() {
   }));
 
   // =========================
+  // السنوات المالية
+  // =========================
+
+  ipcMain.handle('fiscal-years:list', (_, companyId) => {
+    if (companyId === undefined || companyId === null || companyId === '') {
+      return db.prepare(`
+        SELECT
+          f.*,
+          c.name AS company_name
+        FROM fiscal_years f
+        LEFT JOIN companies c ON c.id = f.company_id
+        ORDER BY f.start_date DESC
+      `).all();
+    }
+
+    const id = validId(companyId);
+
+    return db.prepare(`
+      SELECT
+        f.*,
+        c.name AS company_name
+      FROM fiscal_years f
+      LEFT JOIN companies c ON c.id = f.company_id
+      WHERE f.company_id = ?
+      ORDER BY f.start_date DESC
+    `).all(id);
+  });
+
+  ipcMain.handle('fiscal-years:add', (_, data) => {
+    if (!data) {
+      throw new Error('Données de l’exercice financier invalides.');
+    }
+
+    const companyId = validId(data.company_id);
+    const label = clean(data.label);
+    const startDate = clean(data.start_date);
+    const endDate = clean(data.end_date);
+
+    if (!label || !startDate || !endDate) {
+      throw new Error(
+        'Le libellé et les dates de l’exercice sont obligatoires.'
+      );
+    }
+
+    if (!isValidDate(startDate) || !isValidDate(endDate)) {
+      throw new Error('Date de l’exercice financier invalide.');
+    }
+
+    if (startDate > endDate) {
+      throw new Error(
+        'La date de début doit précéder la date de fin.'
+      );
+    }
+
+    const company = db.prepare(
+      'SELECT id FROM companies WHERE id = ?'
+    ).get(companyId);
+
+    if (!company) {
+      throw new Error('Entreprise introuvable.');
+    }
+
+    const overlap = db.prepare(`
+      SELECT id, label
+      FROM fiscal_years
+      WHERE company_id = ?
+        AND start_date <= ?
+        AND end_date >= ?
+    `).get(companyId, endDate, startDate);
+
+    if (overlap) {
+      throw new Error(
+        `Les dates chevauchent un exercice financier existant : ${overlap.label}.`
+      );
+    }
+
+    const result = db.prepare(`
+      INSERT INTO fiscal_years
+      (company_id, label, start_date, end_date, closed)
+      VALUES (?, ?, ?, ?, 0)
+    `).run(companyId, label, startDate, endDate);
+
+    return {
+      success: true,
+      id: Number(result.lastInsertRowid)
+    };
+  });
+
+  ipcMain.handle('fiscal-years:close', (_, id) => {
+    const yearId = validId(id);
+
+    const closeTransaction = db.transaction(() => {
+      const year = db.prepare(`
+        SELECT *
+        FROM fiscal_years
+        WHERE id = ?
+      `).get(yearId);
+
+      if (!year) {
+        throw new Error('Exercice financier introuvable.');
+      }
+
+      if (Number(year.closed) === 1) {
+        throw new Error('Cet exercice financier est déjà clôturé.');
+      }
+
+      db.prepare(`
+        UPDATE fiscal_years
+        SET closed = 1
+        WHERE id = ?
+      `).run(yearId);
+
+      return {
+        success: true,
+        id: yearId
+      };
+    });
+
+    return closeTransaction();
+  });
+
+  // =========================
   // عرض القيود
   // =========================
 
@@ -127,17 +250,25 @@ function registerIpc() {
 
     if (filters.company_id) {
       conditions.push('j.company_id = @company_id');
-      params.company_id = Number(filters.company_id);
+      params.company_id = validId(filters.company_id);
     }
 
     if (filters.from_date) {
+      const date = clean(filters.from_date);
+      if (!isValidDate(date)) {
+        throw new Error('Date de début invalide.');
+      }
       conditions.push('j.entry_date >= @from_date');
-      params.from_date = clean(filters.from_date);
+      params.from_date = date;
     }
 
     if (filters.to_date) {
+      const date = clean(filters.to_date);
+      if (!isValidDate(date)) {
+        throw new Error('Date de fin invalide.');
+      }
       conditions.push('j.entry_date <= @to_date');
-      params.to_date = clean(filters.to_date);
+      params.to_date = date;
     }
 
     if (filters.journal_code) {
@@ -264,7 +395,7 @@ function registerIpc() {
 
       if (existing.status !== 'DRAFT') {
         throw new Error(
-          'Modification impossible : cette écriture est déjà validée.'
+          'Modification impossible : cette écriture est déjà comptabilisée.'
         );
       }
 
@@ -338,7 +469,7 @@ function registerIpc() {
 
       if (entry.status !== 'DRAFT') {
         throw new Error(
-          'Suppression impossible : cette écriture est déjà validée.'
+          'Suppression impossible : cette écriture est déjà comptabilisée.'
         );
       }
 
@@ -356,6 +487,120 @@ function registerIpc() {
     });
 
     return deleteTransaction();
+  });
+
+  // =========================
+  // ترحيل القيد المحاسبي
+  // =========================
+
+  ipcMain.handle('journal:post', (_, id) => {
+    const entryId = validId(id);
+
+    const postTransaction = db.transaction(() => {
+      const entry = db.prepare(`
+        SELECT *
+        FROM journal_entries
+        WHERE id = ?
+      `).get(entryId);
+
+      if (!entry) {
+        throw new Error('Écriture comptable introuvable.');
+      }
+
+      if (entry.status !== 'DRAFT') {
+        throw new Error(
+          'Cette écriture a déjà été comptabilisée.'
+        );
+      }
+
+      if (!isValidDate(entry.entry_date)) {
+        throw new Error('La date de cette écriture est invalide.');
+      }
+
+      const fiscalYear = db.prepare(`
+        SELECT *
+        FROM fiscal_years
+        WHERE company_id = ?
+          AND start_date <= ?
+          AND end_date >= ?
+        ORDER BY start_date DESC
+        LIMIT 1
+      `).get(
+        entry.company_id,
+        entry.entry_date,
+        entry.entry_date
+      );
+
+      if (!fiscalYear) {
+        throw new Error(
+          'Aucun exercice financier ne couvre la date de cette écriture.'
+        );
+      }
+
+      if (Number(fiscalYear.closed) === 1) {
+        throw new Error(
+          'Impossible de comptabiliser : l’exercice financier est clôturé.'
+        );
+      }
+
+      const totals = db.prepare(`
+        SELECT
+          COUNT(*) AS line_count,
+          COALESCE(SUM(ROUND(debit * 100)), 0) AS debit_cents,
+          COALESCE(SUM(ROUND(credit * 100)), 0) AS credit_cents
+        FROM journal_lines
+        WHERE entry_id = ?
+      `).get(entryId);
+
+      if (totals.line_count < 2) {
+        throw new Error(
+          'Une écriture doit contenir au moins deux lignes.'
+        );
+      }
+
+      if (
+        totals.debit_cents <= 0 ||
+        totals.debit_cents !== totals.credit_cents
+      ) {
+        throw new Error(
+          'Impossible de comptabiliser : l’écriture n’est pas équilibrée.'
+        );
+      }
+
+      const invalidLine = db.prepare(`
+        SELECT id
+        FROM journal_lines
+        WHERE entry_id = ?
+          AND (
+            (debit > 0 AND credit > 0)
+            OR (debit = 0 AND credit = 0)
+            OR debit < 0
+            OR credit < 0
+          )
+        LIMIT 1
+      `).get(entryId);
+
+      if (invalidLine) {
+        throw new Error(
+          'Une ou plusieurs lignes de l’écriture sont invalides.'
+        );
+      }
+
+      db.prepare(`
+        UPDATE journal_entries
+        SET status = 'POSTED'
+        WHERE id = ? AND status = 'DRAFT'
+      `).run(entryId);
+
+      return {
+        success: true,
+        id: entryId,
+        fiscal_year_id: fiscalYear.id,
+        status: 'POSTED'
+      };
+    });
+
+    return postTransaction();
   });
 }
 
@@ -390,8 +635,8 @@ function validateJournal(data) {
     );
   }
 
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(entryDate)) {
-    throw new Error('Format de date invalide.');
+  if (!isValidDate(entryDate)) {
+    throw new Error('Date invalide.');
   }
 
   if (data.lines.length < 2) {
@@ -453,7 +698,9 @@ function validateJournal(data) {
   });
 
   if (totalDebitCents === 0) {
-    throw new Error('Le montant total du mouvement doit être supérieur à zéro.');
+    throw new Error(
+      'Le montant total du mouvement doit être supérieur à zéro.'
+    );
   }
 
   if (totalDebitCents !== totalCreditCents) {
@@ -475,14 +722,33 @@ function validateJournal(data) {
 }
 
 // ==================================
-// التحقق من رقم القيد
+// التحقق من صحة التاريخ
+// ==================================
+
+function isValidDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value))) {
+    return false;
+  }
+
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day
+  );
+}
+
+// ==================================
+// التحقق من رقم المعرف
 // ==================================
 
 function validId(id) {
   const value = Number(id);
 
   if (!Number.isInteger(value) || value <= 0) {
-    throw new Error('Identifiant d’écriture invalide.');
+    throw new Error('Identifiant invalide.');
   }
 
   return value;
