@@ -74,16 +74,12 @@ async function showPage(page) {
           </p>
         </div>
       `;
-
     } else if (page === 'companies') {
       await showCompanies();
-
     } else if (page === 'accounts') {
       await showAccounts();
-
     } else if (page === 'journal') {
       await showJournal();
-
     } else {
       content.innerHTML = `
         <div class="panel">
@@ -192,14 +188,13 @@ async function showAccounts() {
 }
 
 // JOURNAL COMPTABLE
-async function showJournal() {
+async function showJournal(editId = null) {
   const [companies, accounts, entries] = await Promise.all([
     window.compta.companies.list(),
     window.compta.accounts.list(),
     window.compta.journal.list({})
   ]);
 
-  // Utiliser la date locale de l'ordinateur, sans conversion UTC
   const now = new Date();
   const today = [
     now.getFullYear(),
@@ -207,9 +202,21 @@ async function showJournal() {
     String(now.getDate()).padStart(2, '0')
   ].join('-');
 
+  let editingEntry = null;
+
+  if (editId !== null) {
+    editingEntry = await window.compta.journal.get(editId);
+
+    if (editingEntry.status !== 'DRAFT') {
+      throw new Error('Ce mouvement est déjà validé et ne peut pas être modifié.');
+    }
+  }
+
+  const editing = Boolean(editingEntry);
+
   content.innerHTML = `
     <div class="panel">
-      <h2>Nouveau mouvement comptable</h2>
+      <h2>${editing ? 'Modifier le mouvement comptable #' + editId : 'Nouveau mouvement comptable'}</h2>
 
       ${companies.length === 0
         ? '<div class="notice">Veuillez d’abord enregistrer une entreprise dans le module Entreprises.</div>'
@@ -221,27 +228,38 @@ async function showJournal() {
             <select name="company_id" required>
               <option value="">Choisir une entreprise</option>
               ${companies.map(c => `
-                <option value="${c.id}">${esc(c.name)}</option>
+                <option value="${c.id}" ${editingEntry && Number(editingEntry.company_id) === Number(c.id) ? 'selected' : ''}>
+                  ${esc(c.name)}
+                </option>
               `).join('')}
             </select>
 
-            <input type="date" name="entry_date" value="${today}" required>
+            <input type="date" name="entry_date"
+              value="${esc(editingEntry?.entry_date || today)}" required>
 
             <select name="journal_code" required>
               <option value="">Code journal</option>
-              <option value="AC">AC - Achats</option>
-              <option value="VE">VE - Ventes</option>
-              <option value="BQ">BQ - Banque</option>
-              <option value="CA">CA - Caisse</option>
-              <option value="OD">OD - Opérations diverses</option>
-              <option value="AN">AN - À nouveaux</option>
+              ${[
+                ['AC', 'AC - Achats'],
+                ['VE', 'VE - Ventes'],
+                ['BQ', 'BQ - Banque'],
+                ['CA', 'CA - Caisse'],
+                ['OD', 'OD - Opérations diverses'],
+                ['AN', 'AN - À nouveaux']
+              ].map(([code, label]) => `
+                <option value="${code}" ${editingEntry?.journal_code === code ? 'selected' : ''}>
+                  ${label}
+                </option>
+              `).join('')}
             </select>
 
-            <input name="reference" placeholder="Référence">
+            <input name="reference" placeholder="Référence"
+              value="${esc(editingEntry?.reference || '')}">
           </div>
 
           <div class="formrow">
-            <input name="description" placeholder="Libellé général du mouvement" style="flex:1">
+            <input name="description" placeholder="Libellé général du mouvement"
+              value="${esc(editingEntry?.description || '')}" style="flex:1">
           </div>
 
           <h3>Lignes comptables</h3>
@@ -288,8 +306,14 @@ async function showJournal() {
           </div>
 
           <button type="submit" class="btn" id="save-journal">
-            Enregistrer le mouvement
+            ${editing ? 'Enregistrer les modifications' : 'Enregistrer le mouvement'}
           </button>
+
+          ${editing ? `
+            <button type="button" class="btn" id="cancel-edit">
+              Annuler la modification
+            </button>
+          ` : ''}
         </form>
       `}
     </div>
@@ -307,34 +331,57 @@ async function showJournal() {
               <th>Référence</th>
               <th>Débit</th>
               <th>Crédit</th>
+              <th>Statut</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
-            ${entries.map(entry => `
-              <tr>
-                <td>${entry.id}</td>
-                <td>${esc(entry.entry_date)}</td>
-                <td>${esc(entry.company_name)}</td>
-                <td>${esc(entry.journal_code)}</td>
-                <td>${esc(entry.reference)}</td>
-                <td>${formatMoney(entry.total_debit)}</td>
-                <td>${formatMoney(entry.total_credit)}</td>
-              </tr>
-            `).join('')}
+            ${entries.map(entry => {
+              const draft = entry.status === 'DRAFT';
+
+              return `
+                <tr>
+                  <td>${entry.id}</td>
+                  <td>${esc(entry.entry_date)}</td>
+                  <td>${esc(entry.company_name)}</td>
+                  <td>${esc(entry.journal_code)}</td>
+                  <td>${esc(entry.reference)}</td>
+                  <td>${formatMoney(entry.total_debit)}</td>
+                  <td>${formatMoney(entry.total_credit)}</td>
+                  <td>${draft ? 'Brouillon' : 'Validé'}</td>
+                  <td>
+                    <button type="button" class="btn journal-details" data-id="${entry.id}">
+                      Détails
+                    </button>
+                    ${draft ? `
+                      <button type="button" class="btn journal-edit" data-id="${entry.id}">
+                        Modifier
+                      </button>
+                      <button type="button" class="btn journal-delete" data-id="${entry.id}">
+                        Supprimer
+                      </button>
+                    ` : ''}
+                  </td>
+                </tr>
+              `;
+            }).join('')}
           </tbody>
         </table>
+
         ${entries.length === 0
           ? '<p class="muted">Aucune écriture enregistrée.</p>'
           : ''}
       </div>
     </div>
+
+    <div id="journal-details-container"></div>
   `;
 
   if (companies.length === 0 || accounts.length === 0) return;
 
   const linesBody = document.getElementById('journal-lines');
 
-  function addJournalLine() {
+  function addJournalLine(line = {}) {
     const row = document.createElement('tr');
 
     row.innerHTML = `
@@ -342,20 +389,23 @@ async function showJournal() {
         <select class="line-account" required>
           <option value="">Compte</option>
           ${accounts.map(a => `
-            <option value="${a.id}">
+            <option value="${a.id}" ${Number(line.account_id) === Number(a.id) ? 'selected' : ''}>
               ${esc(a.account_number)} - ${esc(a.label)}
             </option>
           `).join('')}
         </select>
       </td>
       <td>
-        <input class="line-description" placeholder="Libellé">
+        <input class="line-description" placeholder="Libellé"
+          value="${esc(line.description || '')}">
       </td>
       <td>
-        <input class="line-debit" type="number" min="0" step="0.01" value="0">
+        <input class="line-debit" type="number" min="0" step="0.01"
+          value="${line.debit ?? 0}">
       </td>
       <td>
-        <input class="line-credit" type="number" min="0" step="0.01" value="0">
+        <input class="line-credit" type="number" min="0" step="0.01"
+          value="${line.credit ?? 0}">
       </td>
       <td>
         <button type="button" class="remove-line" title="Supprimer">X</button>
@@ -366,19 +416,23 @@ async function showJournal() {
     updateTotals();
   }
 
-  // Calcul des totaux en centimes pour éviter les erreurs de précision
   function updateTotals() {
     let debitCents = 0;
     let creditCents = 0;
     let invalidAmount = false;
+    let invalidLine = false;
 
     linesBody.querySelectorAll('tr').forEach(row => {
-      const debitValue = Number(
-        row.querySelector('.line-debit').value || 0
-      );
-      const creditValue = Number(
-        row.querySelector('.line-credit').value || 0
-      );
+      const debitInput = row.querySelector('.line-debit');
+      const creditInput = row.querySelector('.line-credit');
+
+      if (debitInput.value.trim() === '' || creditInput.value.trim() === '') {
+        invalidAmount = true;
+        return;
+      }
+
+      const debitValue = Number(debitInput.value);
+      const creditValue = Number(creditInput.value);
 
       if (
         !Number.isFinite(debitValue) ||
@@ -390,12 +444,24 @@ async function showJournal() {
         return;
       }
 
-      debitCents += Math.round(debitValue * 100);
-      creditCents += Math.round(creditValue * 100);
+      const d = Math.round(debitValue * 100);
+      const c = Math.round(creditValue * 100);
+
+      if ((d > 0 && c > 0) || (d === 0 && c === 0)) {
+        invalidLine = true;
+      }
+
+      debitCents += d;
+      creditCents += c;
     });
 
     const differenceCents = debitCents - creditCents;
-    const balanced = !invalidAmount && differenceCents === 0;
+    const balanced =
+      !invalidAmount &&
+      !invalidLine &&
+      differenceCents === 0 &&
+      debitCents > 0 &&
+      linesBody.children.length >= 2;
 
     document.getElementById('total-debit').textContent =
       formatMoney(debitCents / 100);
@@ -410,19 +476,20 @@ async function showJournal() {
 
     status.textContent = invalidAmount
       ? 'Montant invalide. Vérifiez les valeurs saisies.'
-      : balanced
-        ? 'Écriture équilibrée.'
-        : 'Écriture non équilibrée. Vérifiez le débit et le crédit.';
+      : invalidLine
+        ? 'Chaque ligne doit contenir un débit ou un crédit.'
+        : balanced
+          ? 'Écriture équilibrée.'
+          : 'Écriture non équilibrée. Vérifiez le débit et le crédit.';
 
     status.style.color = balanced ? '#168f83' : '#c0392b';
 
-    document.getElementById('save-journal').disabled =
-      !balanced ||
-      debitCents === 0 ||
-      linesBody.children.length < 2;
+    document.getElementById('save-journal').disabled = !balanced;
   }
 
-  document.getElementById('add-line').addEventListener('click', addJournalLine);
+  document.getElementById('add-line').addEventListener('click', () => {
+    addJournalLine();
+  });
 
   linesBody.addEventListener('input', updateTotals);
   linesBody.addEventListener('change', updateTotals);
@@ -434,8 +501,14 @@ async function showJournal() {
     }
   });
 
-  addJournalLine();
-  addJournalLine();
+  if (editingEntry) {
+    editingEntry.lines.forEach(line => addJournalLine(line));
+  } else {
+    addJournalLine();
+    addJournalLine();
+  }
+
+  updateTotals();
 
   document.getElementById('journal-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -463,17 +536,124 @@ async function showJournal() {
       saveButton.disabled = true;
       saveButton.textContent = 'Enregistrement...';
 
-      await window.compta.journal.add(data);
+      if (editing) {
+        await window.compta.journal.update(editId, data);
+        alert('Modifications enregistrées avec succès.');
+      } else {
+        await window.compta.journal.add(data);
+        alert('Écriture comptable enregistrée avec succès.');
+      }
 
-      alert('Écriture comptable enregistrée avec succès.');
       await showJournal();
 
     } catch (error) {
       showError('Erreur lors de l’enregistrement du journal', error);
-      saveButton.disabled = false;
-      saveButton.textContent = 'Enregistrer le mouvement';
     }
   });
+
+  if (editing) {
+    document.getElementById('cancel-edit').addEventListener('click', async () => {
+      await showJournal();
+    });
+  }
+
+  // عرض تفاصيل القيد
+  content.querySelectorAll('.journal-details').forEach(button => {
+    button.addEventListener('click', async () => {
+      await showJournalDetails(button.dataset.id);
+    });
+  });
+
+  // تعديل القيد
+  content.querySelectorAll('.journal-edit').forEach(button => {
+    button.addEventListener('click', async () => {
+      try {
+        await showJournal(Number(button.dataset.id));
+      } catch (error) {
+        showError('Impossible de modifier ce mouvement', error);
+      }
+    });
+  });
+
+  // حذف القيد
+  content.querySelectorAll('.journal-delete').forEach(button => {
+    button.addEventListener('click', async () => {
+      const id = Number(button.dataset.id);
+
+      if (!confirm(
+        `Voulez-vous vraiment supprimer l'écriture comptable n° ${id} ? Cette opération est irréversible.`
+      )) {
+        return;
+      }
+
+      try {
+        await window.compta.journal.delete(id);
+        alert('Écriture supprimée avec succès.');
+        await showJournal();
+      } catch (error) {
+        showError('Erreur lors de la suppression', error);
+      }
+    });
+  });
+}
+
+// تفاصيل القيد
+async function showJournalDetails(id) {
+  try {
+    const entry = await window.compta.journal.get(Number(id));
+    const container = document.getElementById('journal-details-container');
+
+    if (!container) return;
+
+    container.innerHTML = `
+      <div class="panel">
+        <h2>Détails de l'écriture n° ${entry.id}</h2>
+
+        <p><strong>Entreprise :</strong> ${esc(entry.company_name)}</p>
+        <p><strong>Date :</strong> ${esc(entry.entry_date)}</p>
+        <p><strong>Journal :</strong> ${esc(entry.journal_code)}</p>
+        <p><strong>Référence :</strong> ${esc(entry.reference)}</p>
+        <p><strong>Description :</strong> ${esc(entry.description)}</p>
+        <p><strong>Statut :</strong> ${entry.status === 'DRAFT' ? 'Brouillon' : 'Validé'}</p>
+
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Compte</th>
+                <th>Intitulé</th>
+                <th>Libellé</th>
+                <th>Débit</th>
+                <th>Crédit</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${entry.lines.map(line => `
+                <tr>
+                  <td>${esc(line.account_number)}</td>
+                  <td>${esc(line.account_label)}</td>
+                  <td>${esc(line.description)}</td>
+                  <td>${formatMoney(line.debit)}</td>
+                  <td>${formatMoney(line.credit)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+
+        <button type="button" class="btn" id="close-journal-details">
+          Fermer les détails
+        </button>
+      </div>
+    `;
+
+    document.getElementById('close-journal-details').addEventListener('click', () => {
+      container.innerHTML = '';
+    });
+
+  } catch (error) {
+    showError('Erreur lors du chargement des détails', error);
+  }
 }
 
 function formatMoney(value) {
