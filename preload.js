@@ -1,4 +1,3 @@
-
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('compta', {
@@ -18,7 +17,20 @@ contextBridge.exposeInMainWorld('compta', {
   },
 
   journal: {
+    // عرض قائمة القيود
     list: filters => ipcRenderer.invoke('journal:list', filters),
-    add: data => ipcRenderer.invoke('journal:add', data)
+
+    // إضافة قيد
+    add: data => ipcRenderer.invoke('journal:add', data),
+
+    // عرض تفاصيل قيد
+    get: id => ipcRenderer.invoke('journal:get', id),
+
+    // تعديل قيد غير مرحّل
+    update: (id, data) =>
+      ipcRenderer.invoke('journal:update', id, data),
+
+    // حذف قيد غير مرحّل
+    delete: id => ipcRenderer.invoke('journal:delete', id)
   }
 });
