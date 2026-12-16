@@ -156,38 +156,42 @@ function registerIpc() {
       );
     }
 
-    const company = db.prepare(
-      'SELECT id FROM companies WHERE id = ?'
-    ).get(companyId);
+    const addYearTransaction = db.transaction(() => {
+      const company = db.prepare(
+        'SELECT id FROM companies WHERE id = ?'
+      ).get(companyId);
 
-    if (!company) {
-      throw new Error('Entreprise introuvable.');
-    }
+      if (!company) {
+        throw new Error('Entreprise introuvable.');
+      }
 
-    const overlap = db.prepare(`
-      SELECT id, label
-      FROM fiscal_years
-      WHERE company_id = ?
-        AND start_date <= ?
-        AND end_date >= ?
-    `).get(companyId, endDate, startDate);
+      const overlap = db.prepare(`
+        SELECT id, label
+        FROM fiscal_years
+        WHERE company_id = ?
+          AND start_date <= ?
+          AND end_date >= ?
+      `).get(companyId, endDate, startDate);
 
-    if (overlap) {
-      throw new Error(
-        `Les dates chevauchent un exercice financier existant : ${overlap.label}.`
-      );
-    }
+      if (overlap) {
+        throw new Error(
+          `Les dates chevauchent un exercice financier existant : ${overlap.label}.`
+        );
+      }
 
-    const result = db.prepare(`
-      INSERT INTO fiscal_years
-      (company_id, label, start_date, end_date, closed)
-      VALUES (?, ?, ?, ?, 0)
-    `).run(companyId, label, startDate, endDate);
+      const result = db.prepare(`
+        INSERT INTO fiscal_years
+        (company_id, label, start_date, end_date, closed)
+        VALUES (?, ?, ?, ?, 0)
+      `).run(companyId, label, startDate, endDate);
 
-    return {
-      success: true,
-      id: Number(result.lastInsertRowid)
-    };
+      return {
+        success: true,
+        id: Number(result.lastInsertRowid)
+      };
+    });
+
+    return addYearTransaction();
   });
 
   ipcMain.handle('fiscal-years:close', (_, id) => {
@@ -255,18 +259,22 @@ function registerIpc() {
 
     if (filters.from_date) {
       const date = clean(filters.from_date);
+
       if (!isValidDate(date)) {
         throw new Error('Date de début invalide.');
       }
+
       conditions.push('j.entry_date >= @from_date');
       params.from_date = date;
     }
 
     if (filters.to_date) {
       const date = clean(filters.to_date);
+
       if (!isValidDate(date)) {
         throw new Error('Date de fin invalide.');
       }
+
       conditions.push('j.entry_date <= @to_date');
       params.to_date = date;
     }
@@ -329,22 +337,19 @@ function registerIpc() {
   ipcMain.handle('journal:add', (_, data) => {
     const validated = validateJournal(data);
 
-    const insertEntry = db.prepare(`
-      INSERT INTO journal_entries
-      (company_id, entry_date, journal_code, reference, description)
-      VALUES
-      (@company_id, @entry_date, @journal_code, @reference, @description)
-    `);
-
-    const insertLine = db.prepare(`
-      INSERT INTO journal_lines
-      (entry_id, account_id, description, debit, credit)
-      VALUES
-      (@entry_id, @account_id, @description, @debit, @credit)
-    `);
-
     const saveTransaction = db.transaction(() => {
-      const result = insertEntry.run({
+      // لا يسمح بإضافة قيد خارج سنة مالية مفتوحة
+      assertOpenFiscalYear(
+        validated.company_id,
+        validated.entry_date
+      );
+
+      const result = db.prepare(`
+        INSERT INTO journal_entries
+        (company_id, entry_date, journal_code, reference, description)
+        VALUES
+        (@company_id, @entry_date, @journal_code, @reference, @description)
+      `).run({
         company_id: validated.company_id,
         entry_date: validated.entry_date,
         journal_code: validated.journal_code,
@@ -353,6 +358,13 @@ function registerIpc() {
       });
 
       const entryId = Number(result.lastInsertRowid);
+
+      const insertLine = db.prepare(`
+        INSERT INTO journal_lines
+        (entry_id, account_id, description, debit, credit)
+        VALUES
+        (@entry_id, @account_id, @description, @debit, @credit)
+      `);
 
       for (const line of validated.lines) {
         insertLine.run({
@@ -384,7 +396,7 @@ function registerIpc() {
 
     const updateTransaction = db.transaction(() => {
       const existing = db.prepare(`
-        SELECT id, status
+        SELECT id, company_id, entry_date, status
         FROM journal_entries
         WHERE id = ?
       `).get(entryId);
@@ -398,6 +410,18 @@ function registerIpc() {
           'Modification impossible : cette écriture est déjà comptabilisée.'
         );
       }
+
+      // منع تعديل قيد موجود في سنة مغلقة أو غير محددة
+      assertOpenFiscalYear(
+        existing.company_id,
+        existing.entry_date
+      );
+
+      // منع نقل القيد إلى سنة مغلقة أو خارج السنوات المالية
+      assertOpenFiscalYear(
+        validated.company_id,
+        validated.entry_date
+      );
 
       db.prepare(`
         UPDATE journal_entries
@@ -458,7 +482,7 @@ function registerIpc() {
 
     const deleteTransaction = db.transaction(() => {
       const entry = db.prepare(`
-        SELECT id, status
+        SELECT id, company_id, entry_date, status
         FROM journal_entries
         WHERE id = ?
       `).get(entryId);
@@ -472,6 +496,12 @@ function registerIpc() {
           'Suppression impossible : cette écriture est déjà comptabilisée.'
         );
       }
+
+      // لا يسمح بحذف مسودة تابعة لسنة مالية مغلقة
+      assertOpenFiscalYear(
+        entry.company_id,
+        entry.entry_date
+      );
 
       db.prepare(`
         DELETE FROM journal_lines
@@ -517,31 +547,11 @@ function registerIpc() {
         throw new Error('La date de cette écriture est invalide.');
       }
 
-      const fiscalYear = db.prepare(`
-        SELECT *
-        FROM fiscal_years
-        WHERE company_id = ?
-          AND start_date <= ?
-          AND end_date >= ?
-        ORDER BY start_date DESC
-        LIMIT 1
-      `).get(
+      // التحقق من وجود سنة مالية مفتوحة
+      const fiscalYear = assertOpenFiscalYear(
         entry.company_id,
-        entry.entry_date,
         entry.entry_date
       );
-
-      if (!fiscalYear) {
-        throw new Error(
-          'Aucun exercice financier ne couvre la date de cette écriture.'
-        );
-      }
-
-      if (Number(fiscalYear.closed) === 1) {
-        throw new Error(
-          'Impossible de comptabiliser : l’exercice financier est clôturé.'
-        );
-      }
 
       const totals = db.prepare(`
         SELECT
@@ -586,11 +596,17 @@ function registerIpc() {
         );
       }
 
-      db.prepare(`
+      const result = db.prepare(`
         UPDATE journal_entries
         SET status = 'POSTED'
         WHERE id = ? AND status = 'DRAFT'
       `).run(entryId);
+
+      if (result.changes !== 1) {
+        throw new Error(
+          'Le statut de cette écriture a changé. Veuillez actualiser.'
+        );
+      }
 
       return {
         success: true,
@@ -605,6 +621,40 @@ function registerIpc() {
 }
 
 // ==================================
+// التحقق من وجود سنة مالية مفتوحة
+// ==================================
+
+function assertOpenFiscalYear(companyId, entryDate) {
+  if (!isValidDate(entryDate)) {
+    throw new Error('Date comptable invalide.');
+  }
+
+  const fiscalYear = db.prepare(`
+    SELECT *
+    FROM fiscal_years
+    WHERE company_id = ?
+      AND start_date <= ?
+      AND end_date >= ?
+    ORDER BY start_date DESC
+    LIMIT 1
+  `).get(companyId, entryDate, entryDate);
+
+  if (!fiscalYear) {
+    throw new Error(
+      'Aucun exercice comptable ne couvre cette date. Créez d’abord un exercice financier.'
+    );
+  }
+
+  if (Number(fiscalYear.closed) === 1) {
+    throw new Error(
+      'Opération impossible : l’exercice comptable correspondant est clôturé.'
+    );
+  }
+
+  return fiscalYear;
+}
+
+// ==================================
 // التحقق من بيانات القيد المحاسبي
 // ==================================
 
@@ -613,13 +663,9 @@ function validateJournal(data) {
     throw new Error('Données du journal invalides.');
   }
 
-  const companyId = Number(data.company_id);
+  const companyId = validId(data.company_id);
   const entryDate = clean(data.entry_date);
   const journalCode = clean(data.journal_code);
-
-  if (!Number.isInteger(companyId) || companyId <= 0) {
-    throw new Error('Veuillez sélectionner une entreprise.');
-  }
 
   const company = db.prepare(
     'SELECT id FROM companies WHERE id = ?'
@@ -641,7 +687,7 @@ function validateJournal(data) {
 
   if (data.lines.length < 2) {
     throw new Error(
-      'Un écrit comptable doit contenir au moins deux lignes.'
+      'Une écriture comptable doit contenir au moins deux lignes.'
     );
   }
 
@@ -649,13 +695,9 @@ function validateJournal(data) {
   let totalCreditCents = 0;
 
   const lines = data.lines.map(line => {
-    const accountId = Number(line.account_id);
+    const accountId = validId(line.account_id);
     const debitValue = Number(line.debit || 0);
     const creditValue = Number(line.credit || 0);
-
-    if (!Number.isInteger(accountId) || accountId <= 0) {
-      throw new Error('Veuillez sélectionner un compte valide.');
-    }
 
     const account = db.prepare(
       'SELECT id FROM accounts WHERE id = ?'
