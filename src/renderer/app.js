@@ -1,4 +1,3 @@
-
 const titles = {
   dashboard: 'Tableau de bord',
   companies: 'Entreprises',
@@ -200,7 +199,13 @@ async function showJournal() {
     window.compta.journal.list({})
   ]);
 
-  const today = new Date().toISOString().slice(0, 10);
+  // Utiliser la date locale de l'ordinateur, sans conversion UTC
+  const now = new Date();
+  const today = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0')
+  ].join('-');
 
   content.innerHTML = `
     <div class="panel">
@@ -361,38 +366,65 @@ async function showJournal() {
     updateTotals();
   }
 
+  // Calcul des totaux en centimes pour éviter les erreurs de précision
   function updateTotals() {
-    let debit = 0;
-    let credit = 0;
+    let debitCents = 0;
+    let creditCents = 0;
+    let invalidAmount = false;
 
     linesBody.querySelectorAll('tr').forEach(row => {
-      debit += Number(row.querySelector('.line-debit').value || 0);
-      credit += Number(row.querySelector('.line-credit').value || 0);
+      const debitValue = Number(
+        row.querySelector('.line-debit').value || 0
+      );
+      const creditValue = Number(
+        row.querySelector('.line-credit').value || 0
+      );
+
+      if (
+        !Number.isFinite(debitValue) ||
+        !Number.isFinite(creditValue) ||
+        debitValue < 0 ||
+        creditValue < 0
+      ) {
+        invalidAmount = true;
+        return;
+      }
+
+      debitCents += Math.round(debitValue * 100);
+      creditCents += Math.round(creditValue * 100);
     });
 
-    const difference = debit - credit;
-    const balanced = Math.abs(difference) < 0.000001;
+    const differenceCents = debitCents - creditCents;
+    const balanced = !invalidAmount && differenceCents === 0;
 
-    document.getElementById('total-debit').textContent = formatMoney(debit);
-    document.getElementById('total-credit').textContent = formatMoney(credit);
+    document.getElementById('total-debit').textContent =
+      formatMoney(debitCents / 100);
+
+    document.getElementById('total-credit').textContent =
+      formatMoney(creditCents / 100);
+
     document.getElementById('balance-difference').textContent =
-      formatMoney(Math.abs(difference));
+      formatMoney(Math.abs(differenceCents) / 100);
 
     const status = document.getElementById('balance-status');
-    status.textContent = balanced
-      ? 'Écriture équilibrée.'
-      : 'Écriture non équilibrée. Vérifiez le débit et le crédit.';
+
+    status.textContent = invalidAmount
+      ? 'Montant invalide. Vérifiez les valeurs saisies.'
+      : balanced
+        ? 'Écriture équilibrée.'
+        : 'Écriture non équilibrée. Vérifiez le débit et le crédit.';
 
     status.style.color = balanced ? '#168f83' : '#c0392b';
 
     document.getElementById('save-journal').disabled =
-      !balanced || debit === 0 || linesBody.children.length < 2;
+      !balanced ||
+      debitCents === 0 ||
+      linesBody.children.length < 2;
   }
 
   document.getElementById('add-line').addEventListener('click', addJournalLine);
 
   linesBody.addEventListener('input', updateTotals);
-
   linesBody.addEventListener('change', updateTotals);
 
   linesBody.addEventListener('click', e => {
