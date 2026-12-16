@@ -1,4 +1,3 @@
-
 const titles = {
   dashboard: 'Tableau de bord',
   companies: 'Entreprises',
@@ -76,14 +75,19 @@ async function showPage(page) {
           </p>
         </div>
       `;
+
     } else if (page === 'companies') {
       await showCompanies();
+
     } else if (page === 'accounts') {
       await showAccounts();
+
     } else if (page === 'journal') {
       await showJournal();
+
     } else if (page === 'fiscal-years') {
       await showFiscalYears();
+
     } else {
       content.innerHTML = `
         <div class="panel">
@@ -159,6 +163,147 @@ async function showCompanies() {
   });
 }
 
+// EXERCICES COMPTABLES
+async function showFiscalYears() {
+  const companies = await window.compta.companies.list();
+
+  content.innerHTML = `
+    <div class="panel">
+      <h2>Créer un exercice comptable</h2>
+      ${companies.length === 0
+        ? '<div class="notice">Veuillez d’abord enregistrer une entreprise.</div>'
+        : `
+          <form id="fiscal-year-form">
+            <div class="formrow">
+              <select name="company_id" required>
+                <option value="">Choisir une entreprise</option>
+                ${companies.map(c => `
+                  <option value="${Number(c.id)}">${esc(c.name)}</option>
+                `).join('')}
+              </select>
+              <input name="label" placeholder="Libellé de l'exercice" required>
+              <input type="date" name="start_date" required>
+              <input type="date" name="end_date" required>
+              <button class="btn" type="submit">Créer l'exercice</button>
+            </div>
+          </form>
+        `}
+    </div>
+
+    <div class="panel">
+      <h2>Exercices enregistrés</h2>
+      <div class="formrow">
+        <select id="fiscal-year-filter">
+          <option value="">Choisir une entreprise</option>
+          ${companies.map(c => `
+            <option value="${Number(c.id)}">${esc(c.name)}</option>
+          `).join('')}
+        </select>
+      </div>
+      <div id="fiscal-year-list">
+        <div class="notice">Sélectionnez une entreprise pour afficher ses exercices.</div>
+      </div>
+    </div>
+  `;
+
+  if (companies.length === 0) return;
+
+  const form = document.getElementById('fiscal-year-form');
+  const filter = document.getElementById('fiscal-year-filter');
+  const list = document.getElementById('fiscal-year-list');
+
+  async function loadFiscalYears(companyId) {
+    if (!companyId) {
+      list.innerHTML = '<div class="notice">Choisissez une entreprise.</div>';
+      return;
+    }
+
+    try {
+      const rows = await window.compta.fiscalYears.list(Number(companyId));
+
+      list.innerHTML = `
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Libellé</th>
+                <th>Date de début</th>
+                <th>Date de fin</th>
+                <th>État</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.map(year => `
+                <tr>
+                  <td>${esc(year.label)}</td>
+                  <td>${esc(year.start_date)}</td>
+                  <td>${esc(year.end_date)}</td>
+                  <td>${Number(year.closed) ? 'Clôturé' : 'Ouvert'}</td>
+                  <td>
+                    ${Number(year.closed)
+                      ? '—'
+                      : `<button type="button" class="btn close-fiscal-year" data-id="${Number(year.id)}">Clôturer</button>`}
+                  </td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+          ${rows.length === 0
+            ? '<p class="muted">Aucun exercice enregistré.</p>'
+            : ''}
+        </div>
+      `;
+
+      list.querySelectorAll('.close-fiscal-year').forEach(button => {
+        button.addEventListener('click', async () => {
+          if (!confirm('Voulez-vous vraiment clôturer cet exercice comptable ?')) {
+            return;
+          }
+
+          try {
+            await window.compta.fiscalYears.close(Number(button.dataset.id));
+            alert('Exercice clôturé avec succès.');
+            await loadFiscalYears(companyId);
+          } catch (error) {
+            showError('Erreur lors de la clôture de l’exercice', error);
+          }
+        });
+      });
+    } catch (error) {
+      showError('Erreur lors du chargement des exercices', error);
+    }
+  }
+
+  filter.addEventListener('change', () => loadFiscalYears(filter.value));
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+
+    const data = Object.fromEntries(new FormData(form));
+    if (data.end_date <= data.start_date) {
+      alert('La date de fin doit être postérieure à la date de début.');
+      return;
+    }
+
+    try {
+      await window.compta.fiscalYears.add({
+        company_id: Number(data.company_id),
+        label: data.label.trim(),
+        start_date: data.start_date,
+        end_date: data.end_date
+      });
+
+      alert('Exercice comptable créé avec succès.');
+      form.reset();
+      filter.value = data.company_id;
+      await loadFiscalYears(data.company_id);
+    } catch (error) {
+      showError('Erreur lors de la création de l’exercice', error);
+    }
+  });
+}
+
 // PLAN COMPTABLE
 async function showAccounts() {
   const rows = await window.compta.accounts.list();
@@ -191,173 +336,15 @@ async function showAccounts() {
   `;
 }
 
-// EXERCICES COMPTABLES
-async function showFiscalYears() {
-  const [companies, years] = await Promise.all([
-    window.compta.companies.list(),
-    window.compta.fiscalYears.list()
-  ]);
-
-  content.innerHTML = `
-    <div class="panel">
-      <h2>Créer un exercice comptable</h2>
-
-      ${companies.length === 0
-        ? '<div class="notice">Veuillez d’abord enregistrer une entreprise dans le module Entreprises.</div>'
-        : `
-          <form id="fiscal-year-form">
-            <div class="formrow">
-              <select name="company_id" required>
-                <option value="">Choisir une entreprise</option>
-                ${companies.map(company => `
-                  <option value="${company.id}">${esc(company.name)}</option>
-                `).join('')}
-              </select>
-
-              <input
-                name="label"
-                placeholder="Libellé de l'exercice (ex : Exercice 2026)"
-                required
-              >
-
-              <label>
-                Date de début
-                <input type="date" name="start_date" required>
-              </label>
-
-              <label>
-                Date de fin
-                <input type="date" name="end_date" required>
-              </label>
-
-              <button type="submit" class="btn">
-                Créer l'exercice
-              </button>
-            </div>
-          </form>
-        `}
-    </div>
-
-    <div class="panel">
-      <h2>Exercices comptables enregistrés</h2>
-
-      <div style="overflow-x:auto">
-        <table>
-          <thead>
-            <tr>
-              <th>N°</th>
-              <th>Entreprise</th>
-              <th>Exercice</th>
-              <th>Date de début</th>
-              <th>Date de fin</th>
-              <th>Statut</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${years.map(year => {
-              const closed = Number(year.closed) === 1;
-
-              return `
-                <tr>
-                  <td>${year.id}</td>
-                  <td>${esc(year.company_name)}</td>
-                  <td>${esc(year.label)}</td>
-                  <td>${esc(year.start_date)}</td>
-                  <td>${esc(year.end_date)}</td>
-                  <td>${closed ? 'Clôturé' : 'Ouvert'}</td>
-                  <td>
-                    ${closed
-                      ? '<span class="muted">Aucune action</span>'
-                      : `
-                        <button
-                          type="button"
-                          class="btn fiscal-year-close"
-                          data-id="${year.id}"
-                          data-label="${esc(year.label)}"
-                        >
-                          Clôturer
-                        </button>
-                      `}
-                  </td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-
-        ${years.length === 0
-          ? '<p class="muted">Aucun exercice comptable enregistré.</p>'
-          : ''}
-      </div>
-    </div>
-
-    <div class="notice">
-      Attention : la clôture d'un exercice est une opération importante.
-      Vérifiez les écritures et les états comptables avant de confirmer.
-    </div>
-  `;
-
-  const form = document.getElementById('fiscal-year-form');
-
-  if (form) {
-    form.addEventListener('submit', async e => {
-      e.preventDefault();
-
-      const data = Object.fromEntries(new FormData(form));
-
-      if (data.start_date > data.end_date) {
-        alert('La date de début doit être antérieure ou égale à la date de fin.');
-        return;
-      }
-
-      try {
-        const button = form.querySelector('button[type="submit"]');
-        button.disabled = true;
-        button.textContent = 'Enregistrement...';
-
-        await window.compta.fiscalYears.add(data);
-
-        alert('Exercice comptable créé avec succès.');
-        await showFiscalYears();
-      } catch (error) {
-        showError('Erreur lors de la création de l’exercice', error);
-      }
-    });
-  }
-
-  content.querySelectorAll('.fiscal-year-close').forEach(button => {
-    button.addEventListener('click', async () => {
-      const id = Number(button.dataset.id);
-      const label = button.dataset.label;
-
-      if (!confirm(
-        `Voulez-vous vraiment clôturer l'exercice "${label}" ? Cette opération doit être vérifiée avant confirmation.`
-      )) {
-        return;
-      }
-
-      try {
-        button.disabled = true;
-        await window.compta.fiscalYears.close(id);
-
-        alert('Exercice clôturé avec succès.');
-        await showFiscalYears();
-      } catch (error) {
-        showError('Erreur lors de la clôture de l’exercice', error);
-      }
-    });
-  });
-}
-
 // JOURNAL COMPTABLE
-async function showJournal(editId = null) {
+async function showJournal() {
   const [companies, accounts, entries] = await Promise.all([
     window.compta.companies.list(),
     window.compta.accounts.list(),
     window.compta.journal.list({})
   ]);
 
+  // Utiliser la date locale de l'ordinateur, sans conversion UTC
   const now = new Date();
   const today = [
     now.getFullYear(),
@@ -365,21 +352,9 @@ async function showJournal(editId = null) {
     String(now.getDate()).padStart(2, '0')
   ].join('-');
 
-  let editingEntry = null;
-
-  if (editId !== null) {
-    editingEntry = await window.compta.journal.get(editId);
-
-    if (editingEntry.status !== 'DRAFT') {
-      throw new Error('Ce mouvement est déjà comptabilisé et ne peut pas être modifié.');
-    }
-  }
-
-  const editing = Boolean(editingEntry);
-
   content.innerHTML = `
     <div class="panel">
-      <h2>${editing ? 'Modifier le mouvement comptable #' + editId : 'Nouveau mouvement comptable'}</h2>
+      <h2>Nouveau mouvement comptable</h2>
 
       ${companies.length === 0
         ? '<div class="notice">Veuillez d’abord enregistrer une entreprise dans le module Entreprises.</div>'
@@ -391,38 +366,27 @@ async function showJournal(editId = null) {
             <select name="company_id" required>
               <option value="">Choisir une entreprise</option>
               ${companies.map(c => `
-                <option value="${c.id}" ${editingEntry && Number(editingEntry.company_id) === Number(c.id) ? 'selected' : ''}>
-                  ${esc(c.name)}
-                </option>
+                <option value="${c.id}">${esc(c.name)}</option>
               `).join('')}
             </select>
 
-            <input type="date" name="entry_date"
-              value="${esc(editingEntry?.entry_date || today)}" required>
+            <input type="date" name="entry_date" value="${today}" required>
 
             <select name="journal_code" required>
               <option value="">Code journal</option>
-              ${[
-                ['AC', 'AC - Achats'],
-                ['VE', 'VE - Ventes'],
-                ['BQ', 'BQ - Banque'],
-                ['CA', 'CA - Caisse'],
-                ['OD', 'OD - Opérations diverses'],
-                ['AN', 'AN - À nouveaux']
-              ].map(([code, label]) => `
-                <option value="${code}" ${editingEntry?.journal_code === code ? 'selected' : ''}>
-                  ${label}
-                </option>
-              `).join('')}
+              <option value="AC">AC - Achats</option>
+              <option value="VE">VE - Ventes</option>
+              <option value="BQ">BQ - Banque</option>
+              <option value="CA">CA - Caisse</option>
+              <option value="OD">OD - Opérations diverses</option>
+              <option value="AN">AN - À nouveaux</option>
             </select>
 
-            <input name="reference" placeholder="Référence"
-              value="${esc(editingEntry?.reference || '')}">
+            <input name="reference" placeholder="Référence">
           </div>
 
           <div class="formrow">
-            <input name="description" placeholder="Libellé général du mouvement"
-              value="${esc(editingEntry?.description || '')}" style="flex:1">
+            <input name="description" placeholder="Libellé général du mouvement" style="flex:1">
           </div>
 
           <h3>Lignes comptables</h3>
@@ -469,14 +433,8 @@ async function showJournal(editId = null) {
           </div>
 
           <button type="submit" class="btn" id="save-journal">
-            ${editing ? 'Enregistrer les modifications' : 'Enregistrer le mouvement'}
+            Enregistrer le mouvement
           </button>
-
-          ${editing ? `
-            <button type="button" class="btn" id="cancel-edit">
-              Annuler la modification
-            </button>
-          ` : ''}
         </form>
       `}
     </div>
@@ -494,60 +452,34 @@ async function showJournal(editId = null) {
               <th>Référence</th>
               <th>Débit</th>
               <th>Crédit</th>
-              <th>Statut</th>
-              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
-            ${entries.map(entry => {
-              const draft = entry.status === 'DRAFT';
-
-              return `
-                <tr>
-                  <td>${entry.id}</td>
-                  <td>${esc(entry.entry_date)}</td>
-                  <td>${esc(entry.company_name)}</td>
-                  <td>${esc(entry.journal_code)}</td>
-                  <td>${esc(entry.reference)}</td>
-                  <td>${formatMoney(entry.total_debit)}</td>
-                  <td>${formatMoney(entry.total_credit)}</td>
-                  <td>${draft ? 'Brouillon' : 'Comptabilisé'}</td>
-                  <td>
-                    <button type="button" class="btn journal-details" data-id="${entry.id}">
-                      Détails
-                    </button>
-                    ${draft ? `
-                      <button type="button" class="btn journal-edit" data-id="${entry.id}">
-                        Modifier
-                      </button>
-                      <button type="button" class="btn journal-delete" data-id="${entry.id}">
-                        Supprimer
-                      </button>
-                      <button type="button" class="btn journal-post" data-id="${entry.id}">
-                        Comptabiliser
-                      </button>
-                    ` : ''}
-                  </td>
-                </tr>
-              `;
-            }).join('')}
+            ${entries.map(entry => `
+              <tr>
+                <td>${entry.id}</td>
+                <td>${esc(entry.entry_date)}</td>
+                <td>${esc(entry.company_name)}</td>
+                <td>${esc(entry.journal_code)}</td>
+                <td>${esc(entry.reference)}</td>
+                <td>${formatMoney(entry.total_debit)}</td>
+                <td>${formatMoney(entry.total_credit)}</td>
+              </tr>
+            `).join('')}
           </tbody>
         </table>
-
         ${entries.length === 0
           ? '<p class="muted">Aucune écriture enregistrée.</p>'
           : ''}
       </div>
     </div>
-
-    <div id="journal-details-container"></div>
   `;
 
   if (companies.length === 0 || accounts.length === 0) return;
 
   const linesBody = document.getElementById('journal-lines');
 
-  function addJournalLine(line = {}) {
+  function addJournalLine() {
     const row = document.createElement('tr');
 
     row.innerHTML = `
@@ -555,23 +487,20 @@ async function showJournal(editId = null) {
         <select class="line-account" required>
           <option value="">Compte</option>
           ${accounts.map(a => `
-            <option value="${a.id}" ${Number(line.account_id) === Number(a.id) ? 'selected' : ''}>
+            <option value="${a.id}">
               ${esc(a.account_number)} - ${esc(a.label)}
             </option>
           `).join('')}
         </select>
       </td>
       <td>
-        <input class="line-description" placeholder="Libellé"
-          value="${esc(line.description || '')}">
+        <input class="line-description" placeholder="Libellé">
       </td>
       <td>
-        <input class="line-debit" type="number" min="0" step="0.01"
-          value="${line.debit ?? 0}">
+        <input class="line-debit" type="number" min="0" step="0.01" value="0">
       </td>
       <td>
-        <input class="line-credit" type="number" min="0" step="0.01"
-          value="${line.credit ?? 0}">
+        <input class="line-credit" type="number" min="0" step="0.01" value="0">
       </td>
       <td>
         <button type="button" class="remove-line" title="Supprimer">X</button>
@@ -582,23 +511,19 @@ async function showJournal(editId = null) {
     updateTotals();
   }
 
+  // Calcul des totaux en centimes pour éviter les erreurs de précision
   function updateTotals() {
     let debitCents = 0;
     let creditCents = 0;
     let invalidAmount = false;
-    let invalidLine = false;
 
     linesBody.querySelectorAll('tr').forEach(row => {
-      const debitInput = row.querySelector('.line-debit');
-      const creditInput = row.querySelector('.line-credit');
-
-      if (debitInput.value.trim() === '' || creditInput.value.trim() === '') {
-        invalidAmount = true;
-        return;
-      }
-
-      const debitValue = Number(debitInput.value);
-      const creditValue = Number(creditInput.value);
+      const debitValue = Number(
+        row.querySelector('.line-debit').value || 0
+      );
+      const creditValue = Number(
+        row.querySelector('.line-credit').value || 0
+      );
 
       if (
         !Number.isFinite(debitValue) ||
@@ -610,24 +535,12 @@ async function showJournal(editId = null) {
         return;
       }
 
-      const d = Math.round(debitValue * 100);
-      const c = Math.round(creditValue * 100);
-
-      if ((d > 0 && c > 0) || (d === 0 && c === 0)) {
-        invalidLine = true;
-      }
-
-      debitCents += d;
-      creditCents += c;
+      debitCents += Math.round(debitValue * 100);
+      creditCents += Math.round(creditValue * 100);
     });
 
     const differenceCents = debitCents - creditCents;
-    const balanced =
-      !invalidAmount &&
-      !invalidLine &&
-      differenceCents === 0 &&
-      debitCents > 0 &&
-      linesBody.children.length >= 2;
+    const balanced = !invalidAmount && differenceCents === 0;
 
     document.getElementById('total-debit').textContent =
       formatMoney(debitCents / 100);
@@ -642,20 +555,19 @@ async function showJournal(editId = null) {
 
     status.textContent = invalidAmount
       ? 'Montant invalide. Vérifiez les valeurs saisies.'
-      : invalidLine
-        ? 'Chaque ligne doit contenir un débit ou un crédit.'
-        : balanced
-          ? 'Écriture équilibrée.'
-          : 'Écriture non équilibrée. Vérifiez le débit et le crédit.';
+      : balanced
+        ? 'Écriture équilibrée.'
+        : 'Écriture non équilibrée. Vérifiez le débit et le crédit.';
 
     status.style.color = balanced ? '#168f83' : '#c0392b';
 
-    document.getElementById('save-journal').disabled = !balanced;
+    document.getElementById('save-journal').disabled =
+      !balanced ||
+      debitCents === 0 ||
+      linesBody.children.length < 2;
   }
 
-  document.getElementById('add-line').addEventListener('click', () => {
-    addJournalLine();
-  });
+  document.getElementById('add-line').addEventListener('click', addJournalLine);
 
   linesBody.addEventListener('input', updateTotals);
   linesBody.addEventListener('change', updateTotals);
@@ -667,14 +579,8 @@ async function showJournal(editId = null) {
     }
   });
 
-  if (editingEntry) {
-    editingEntry.lines.forEach(line => addJournalLine(line));
-  } else {
-    addJournalLine();
-    addJournalLine();
-  }
-
-  updateTotals();
+  addJournalLine();
+  addJournalLine();
 
   document.getElementById('journal-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -702,151 +608,17 @@ async function showJournal(editId = null) {
       saveButton.disabled = true;
       saveButton.textContent = 'Enregistrement...';
 
-      if (editing) {
-        await window.compta.journal.update(editId, data);
-        alert('Modifications enregistrées avec succès.');
-      } else {
-        await window.compta.journal.add(data);
-        alert('Écriture comptable enregistrée avec succès.');
-      }
+      await window.compta.journal.add(data);
 
+      alert('Écriture comptable enregistrée avec succès.');
       await showJournal();
 
     } catch (error) {
       showError('Erreur lors de l’enregistrement du journal', error);
+      saveButton.disabled = false;
+      saveButton.textContent = 'Enregistrer le mouvement';
     }
   });
-
-  if (editing) {
-    document.getElementById('cancel-edit').addEventListener('click', async () => {
-      await showJournal();
-    });
-  }
-
-  // عرض تفاصيل القيد
-  content.querySelectorAll('.journal-details').forEach(button => {
-    button.addEventListener('click', async () => {
-      await showJournalDetails(button.dataset.id);
-    });
-  });
-
-  // تعديل القيد
-  content.querySelectorAll('.journal-edit').forEach(button => {
-    button.addEventListener('click', async () => {
-      try {
-        await showJournal(Number(button.dataset.id));
-      } catch (error) {
-        showError('Impossible de modifier ce mouvement', error);
-      }
-    });
-  });
-
-  // حذف القيد
-  content.querySelectorAll('.journal-delete').forEach(button => {
-    button.addEventListener('click', async () => {
-      const id = Number(button.dataset.id);
-
-      if (!confirm(
-        `Voulez-vous vraiment supprimer l'écriture comptable n° ${id} ? Cette opération est irréversible.`
-      )) {
-        return;
-      }
-
-      try {
-        await window.compta.journal.delete(id);
-        alert('Écriture supprimée avec succès.');
-        await showJournal();
-      } catch (error) {
-        showError('Erreur lors de la suppression', error);
-      }
-    });
-  });
-
-  // ترحيل القيد المحاسبي
-  content.querySelectorAll('.journal-post').forEach(button => {
-    button.addEventListener('click', async () => {
-      const id = Number(button.dataset.id);
-
-      if (!confirm(
-        `Voulez-vous comptabiliser définitivement l'écriture n° ${id} ?`
-      )) {
-        return;
-      }
-
-      try {
-        button.disabled = true;
-        button.textContent = 'Comptabilisation...';
-
-        await window.compta.journal.post(id);
-
-        alert('Écriture comptabilisée avec succès.');
-        await showJournal();
-      } catch (error) {
-        button.disabled = false;
-        button.textContent = 'Comptabiliser';
-        showError('Erreur lors de la comptabilisation', error);
-      }
-    });
-  });
-}
-
-// تفاصيل القيد
-async function showJournalDetails(id) {
-  try {
-    const entry = await window.compta.journal.get(Number(id));
-    const container = document.getElementById('journal-details-container');
-
-    if (!container) return;
-
-    container.innerHTML = `
-      <div class="panel">
-        <h2>Détails de l'écriture n° ${entry.id}</h2>
-
-        <p><strong>Entreprise :</strong> ${esc(entry.company_name)}</p>
-        <p><strong>Date :</strong> ${esc(entry.entry_date)}</p>
-        <p><strong>Journal :</strong> ${esc(entry.journal_code)}</p>
-        <p><strong>Référence :</strong> ${esc(entry.reference)}</p>
-        <p><strong>Description :</strong> ${esc(entry.description)}</p>
-        <p><strong>Statut :</strong> ${entry.status === 'DRAFT' ? 'Brouillon' : 'Comptabilisé'}</p>
-
-        <div style="overflow-x:auto">
-          <table>
-            <thead>
-              <tr>
-                <th>Compte</th>
-                <th>Intitulé</th>
-                <th>Libellé</th>
-                <th>Débit</th>
-                <th>Crédit</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${entry.lines.map(line => `
-                <tr>
-                  <td>${esc(line.account_number)}</td>
-                  <td>${esc(line.account_label)}</td>
-                  <td>${esc(line.description)}</td>
-                  <td>${formatMoney(line.debit)}</td>
-                  <td>${formatMoney(line.credit)}</td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
-        </div>
-
-        <button type="button" class="btn" id="close-journal-details">
-          Fermer les détails
-        </button>
-      </div>
-    `;
-
-    document.getElementById('close-journal-details').addEventListener('click', () => {
-      container.innerHTML = '';
-    });
-
-  } catch (error) {
-    showError('Erreur lors du chargement des détails', error);
-  }
 }
 
 function formatMoney(value) {
